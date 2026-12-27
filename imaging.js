@@ -140,11 +140,12 @@ function aspect(q,w,h){
   return{r,a4:false};
 }
 
-/* Straightens the quad into a rectangle whose long side is at most `max`. */
+/* Straightens the quad into a rectangle whose long side is at most `max`. Small sources are enlarged a little, which leaves
+   room to sharpen the letters. */
 function warp(im,quad,max){
   const{w,h,data}=im,q=quad.map(p=>[p[0]*w-.5,p[1]*h-.5]),{r,a4}=aspect(quad,w,h);
   const top=Math.max(dist(q[0],q[1]),dist(q[3],q[2])),left=Math.max(dist(q[0],q[3]),dist(q[1],q[2]));
-  let H=Math.max(left,top/r),W=H*r;const k=Math.min(1,max/Math.max(W,H));W=Math.max(8,Math.round(W*k));H=Math.max(8,Math.round(H*k));
+  let H=Math.max(left,top/r),W=H*r;const long=Math.max(W,H),k=Math.min(max/long,Math.max(1,Math.min(1.6,2400/long)));W=Math.max(8,Math.round(W*k));H=Math.max(8,Math.round(H*k));
   const[[x0,y0],[x1,y1],[x2,y2],[x3,y3]]=q,dx1=x1-x2,dx2=x3-x2,sx=x0-x1+x2-x3,dy1=y1-y2,dy2=y3-y2,sy=y0-y1+y2-y3,D=dx1*dy2-dx2*dy1;
   const g=(sx*dy2-dx2*sy)/D,hh=(dx1*sy-sx*dy1)/D,a=x1-x0+g*x1,b=x3-x0+hh*x3,d=y1-y0+g*y1,e=y3-y0+hh*y3;
   const o=new Uint8ClampedArray(W*H*4),mx=w-1.001,my=h-1.001;
@@ -185,26 +186,49 @@ function paperMap(im){
   return{g,cw,ch,cell};
 }
 
+/* A small blur (5-tap, run twice) of one byte per pixel. */
+function soften(src,w,h){
+  const a=new Uint8Array(src.length),b=new Uint8Array(src.length);
+  for(let it=0,from=src;it<2;it++,from=b){
+    for(let y=0,p=0;y<h;y++){a[p]=from[p];a[p+1]=from[p+1];const e=p+w;a[e-1]=from[e-1];a[e-2]=from[e-2];
+      for(let i=p+2;i<e-2;i++)a[i]=(from[i-2]+from[i+2]+4*(from[i-1]+from[i+1])+6*from[i]+8)>>4;p=e}
+    for(let y=0;y<h;y++){const p=y*w;if(y<2||y>h-3){b.set(a.subarray(p,p+w),p);continue}
+      for(let i=p;i<p+w;i++)b[i]=(a[i-2*w]+a[i+2*w]+4*(a[i-w]+a[i+w])+6*a[i]+8)>>4}
+  }
+  return b;
+}
+
 /* mode: colour (white paper, true colours), photo (as taken), grey, bw. */
 function clean(im,mode){
   if(mode==='photo')return im;
-  const{w,h,data}=im,{g,cw,ch,cell}=paperMap(im),[R,G,B]=g;
-  const tone=new Uint8ClampedArray(1200),lo=mode==='bw'?.5:.1,hi=mode==='bw'?.8:.93;
-  for(let i=0;i<1200;i++){let t=Math.min(1,Math.max(0,(i/1000-lo)/(hi-lo)));if(mode==='bw')t=t*t*(3-2*t);tone[i]=255*t}
-  const lum=new Uint8Array(w*h);
+  const{w,h,data}=im,{g,cw,ch,cell}=paperMap(im),[R,G,B]=g,ONE=200,lum=new Uint8Array(w*h),fit=v=>v>255?255:v;
+  /* 1. Divide by the paper, so that bare paper is ONE everywhere. */
   for(let y=0,j=0,p=0;y<h;y++){
     const cy=Math.max(0,Math.min(ch-1.001,(y+.5)/cell-.5)),yi=cy|0,fy=cy-yi,r0=yi*cw,r1=Math.min(ch-1,yi+1)*cw;
     for(let x=0;x<w;x++,j+=4,p++){
       const cx=Math.max(0,Math.min(cw-1.001,(x+.5)/cell-.5)),xi=cx|0,xj=Math.min(cw-1,xi+1),fx=cx-xi;
-      const a=(1-fx)*(1-fy),b=fx*(1-fy),c=(1-fx)*fy,d=fx*fy;
-      const pr=R[r0+xi]*a+R[r0+xj]*b+R[r1+xi]*c+R[r1+xj]*d,pg=G[r0+xi]*a+G[r0+xj]*b+G[r1+xi]*c+G[r1+xj]*d,pb=B[r0+xi]*a+B[r0+xj]*b+B[r1+xi]*c+B[r1+xj]*d;
-      let r=data[j]/pr,gr=data[j+1]/pg,bb=data[j+2]/pb;const l=r*.3+gr*.59+bb*.11;
-      if(mode==='colour'){const s=1.2;r=l+(r-l)*s;gr=l+(gr-l)*s;bb=l+(bb-l)*s;
-        data[j]=tone[Math.max(0,Math.min(1199,r*1000|0))];data[j+1]=tone[Math.max(0,Math.min(1199,gr*1000|0))];data[j+2]=tone[Math.max(0,Math.min(1199,bb*1000|0))]}
-      else data[j]=data[j+1]=data[j+2]=tone[Math.min(1199,l*1000|0)];
-      lum[p]=(data[j]*77+data[j+1]*150+data[j+2]*29)>>8}}
-  if(mode!=='bw')for(let y=1;y<h-1;y++)for(let x=1,p=y*w+1;x<w-1;x++,p++){
-    const d=(lum[p]*4-lum[p-1]-lum[p+1]-lum[p-w]-lum[p+w])*.22;if(d>2||d<-2){const j=p*4;data[j]+=d;data[j+1]+=d;data[j+2]+=d}}
+      const a=(1-fx)*(1-fy)/ONE,b=fx*(1-fy)/ONE,c=(1-fx)*fy/ONE,d=fx*fy/ONE;
+      const r=fit(data[j]/(R[r0+xi]*a+R[r0+xj]*b+R[r1+xi]*c+R[r1+xj]*d)),gr=fit(data[j+1]/(G[r0+xi]*a+G[r0+xj]*b+G[r1+xi]*c+G[r1+xj]*d)),bb=fit(data[j+2]/(B[r0+xi]*a+B[r0+xj]*b+B[r1+xi]*c+B[r1+xj]*d));
+      data[j]=r;data[j+1]=gr;data[j+2]=bb;lum[p]=r*.3+gr*.59+bb*.11+.5}}
+  const soft=soften(lum,w,h),sharp=1.5;
+  /* 2. How dark the ink came out. Small print is photographed as grey, so that level becomes black. */
+  const hist=new Uint32Array(256);let n=0;
+  for(let p=0;p<lum.length;p+=3){const l=lum[p]+(lum[p]-soft[p])*sharp;if(l<ONE*.72&&soft[p]-lum[p]>4){const j=p*4,m=Math.max(data[j],data[j+1],data[j+2]);
+    if(m-Math.min(data[j],data[j+1],data[j+2])<m*.3+6){hist[l<0?0:l|0]++;n++}}}
+  let ink=0;if(n>200)for(let t=0;ink<255&&(t+=hist[ink])<n*.45;)ink++;
+  ink=Math.min(.46,Math.max(.1,ink/ONE));
+  const curve=(lo,hi,smooth)=>Float32Array.from({length:1024},(_,i)=>{let t=Math.min(1,Math.max(0,((i-256)/ONE-lo)/(hi-lo)));if(smooth)t=t*t*(3-2*t);return 255*t});
+  const plain=curve(.1,.93),dark=mode==='bw'?curve(.5,.82,true):curve(ink,.93);
+  /* 3. Sharpen, then set black and white. Greys are pushed to black ink; real colours keep their own tone. */
+  for(let p=0,j=0;p<lum.length;p++,j+=4){
+    let e=lum[p]-soft[p];e=e>2?(e-2)*sharp:e<-2?(e+2)*sharp:0;
+    const l=lum[p]+e;
+    if(mode!=='colour'){data[j]=data[j+1]=data[j+2]=dark[Math.max(0,Math.min(1023,l+256))|0];continue}
+    let r=data[j]+e,gr=data[j+1]+e,b=data[j+2]+e;
+    const m=Math.max(data[j],data[j+1],data[j+2],1),sat=(m-Math.min(data[j],data[j+1],data[j+2]))/m,c=sat<.1?0:sat>.26?1:(sat-.1)/.16,s=.7+.65*c;
+    r=l+(r-l)*s+256;gr=l+(gr-l)*s+256;b=l+(b-l)*s+256;
+    r=r<0?0:r>1023?1023:r|0;gr=gr<0?0:gr>1023?1023:gr|0;b=b<0?0:b>1023?1023:b|0;
+    data[j]=dark[r]+(plain[r]-dark[r])*c;data[j+1]=dark[gr]+(plain[gr]-dark[gr])*c;data[j+2]=dark[b]+(plain[b]-dark[b])*c}
   return im;
 }
 

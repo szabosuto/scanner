@@ -45,9 +45,9 @@ const raster=async(blob,cap=12.6e6)=>{const i=await load(blob),k=Math.min(1,Math
 const WHOLE=[[0,0],[1,0],[1,1],[0,1]];
 async function render(page,im){
   im??=await raster(page.src);
-  const r=await pixels('make',im,{quad:page.quad,mode:page.mode,max:2600});
+  const r=await pixels('make',im,{quad:page.quad,mode:page.mode,max:3000});
   const c=canvas(r.w,r.h);c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.buf),r.w,r.h),0,0);
-  page.out=await toBlob(c);page.w=r.w;page.h=r.h;page.a4=r.a4;
+  page.out=await toBlob(c,.88);page.w=r.w;page.h=r.h;page.a4=r.a4;
   const k=420/Math.max(r.w,r.h),t=canvas(Math.round(r.w*k),Math.round(r.h*k)),x=t.getContext('2d');x.imageSmoothingQuality='high';x.drawImage(c,0,0,t.width,t.height);
   page.thumb=await toBlob(t,.8);c.width=c.height=t.width=t.height=0;page.words=null;page.text='';return page;
 }
@@ -193,7 +193,7 @@ function fitCam(){if(!video.videoWidth)return;const s=$('camstage').getBoundingC
   camBox=[w,h];Object.assign(over.style,{left:(s.width-w)/2+'px',top:(s.height-h)/2+'px',width:w+'px',height:h+'px'})}
 async function openCam(docId,n=0){
   target=docId||null;shots=n;cam.hidden=false;
-  $('nocam').hidden=true;endAsk();seenAt=null;$('shutter').disabled=true;$('torch').hidden=true;$('tip').hidden=false;poly.setAttribute('hidden','');tip('Starting camera…');drawAuto();
+  $('nocam').hidden=true;$('hd').hidden=false;endAsk();seenAt=null;$('shutter').disabled=true;$('torch').hidden=true;$('tip').hidden=false;poly.setAttribute('hidden','');tip('Starting camera…');drawAuto();
   const id=++loopId;
   try{
     if(!navigator.mediaDevices?.getUserMedia)throw Error('none');
@@ -202,7 +202,7 @@ async function openCam(docId,n=0){
     stream=s;video.srcObject=s;await video.play();fitCam();$('shutter').disabled=false;
     $('torch').hidden=!s.getVideoTracks()[0].getCapabilities?.().torch;$('torch').ariaPressed='false';$('torch').textContent='Light';
     watch(id);
-  }catch(e){if(id!==loopId)return;stopCam();$('tip').hidden=true;$('nocam').hidden=false}
+  }catch(e){if(id!==loopId)return;stopCam();$('tip').hidden=true;$('hd').hidden=true;$('nocam').hidden=false}
 }
 const stopCam=()=>{stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null};
 function closeCam(){loopId++;stopCam();endAsk();cam.hidden=true;if(target&&shots)go('doc-'+target);else show()}
@@ -234,17 +234,31 @@ async function watch(id){
 /* A taken page stays on screen with its border drawn, and nothing more is scanned until the person says so. */
 const outline=q=>{if(q){poly.setAttribute('points',q.map(p=>p[0]*camBox[0]+','+p[1]*camBox[1]).join(' '));poly.removeAttribute('hidden')}else poly.setAttribute('hidden','')};
 const camSay=()=>{$('last').textContent=shots||'';$('last').className=shots?'has':'';$('done').hidden=!shots;$('camx').textContent=shots?'':'Cancel';$('camx').disabled=!!shots};
-function endAsk(){held=null;$('still').hidden=true;$('ask').hidden=true;cam.querySelector('.shoot').hidden=false;$('auto').disabled=false;camSay()}
+function endAsk(){held=null;$('still').hidden=true;$('ask').hidden=true;cam.querySelector('.shoot').hidden=false;$('auto').disabled=$('hd').disabled=false;camSay()}
 async function take(){
   if(held||!stream||!video.videoWidth)return;
-  const c=$('still'),me=held={};c.width=video.videoWidth;c.height=video.videoHeight;const x=c.getContext('2d');x.drawImage(video,0,0);c.hidden=false;
+  const c=$('still'),me=held={};c.width=video.videoWidth;c.height=video.videoHeight;const x=c.getContext('2d');
+  $('shutter').disabled=true;tip('Hold still');await sharpest(x,c.width,c.height);$('shutter').disabled=false;if(held!==me)return;
+  c.hidden=false;
   $('flash').classList.remove('on');void $('flash').offsetWidth;$('flash').classList.add('on');outline(null);tip('Finding the borders…');
-  cam.querySelector('.shoot').hidden=true;$('ask').hidden=false;$('auto').disabled=true;$('next').disabled=$('fin').disabled=true;
+  cam.querySelector('.shoot').hidden=true;$('ask').hidden=false;$('auto').disabled=$('hd').disabled=true;$('next').disabled=$('fin').disabled=true;
   try{
     const f=await pixels('find',x.getImageData(0,0,c.width,c.height),{near:seenAt}),b=await toBlob(c,.93);if(held!==me)return;
     me.quad=f?.quad||null;me.blob=b;fitCam();outline(me.quad);
     tip(f?'Borders found. Scan another page?':'No borders seen. Retake, or set them later');$('next').disabled=$('fin').disabled=false;
   }catch(e){if(held===me){endAsk();oops('That page could not be taken.',e)}}
+}
+/* Hands shake: of several frames in a row, keeps the one with the crispest detail. */
+async function sharpest(x,w,h){
+  const n=Math.min(480,w,h),probe=canvas(n,n),y=probe.getContext('2d',{willReadFrequently:true});let best=-1;
+  for(let k=0;k<6;k++){
+    if(k)await new Promise(r=>video.requestVideoFrameCallback?(video.requestVideoFrameCallback(r),setTimeout(r,150)):setTimeout(r,50));
+    if(!stream)return;
+    /* Measured on the very picture that would be kept: four patches of the middle, at full detail. */
+    let s=0;const f=n/2;for(let i=0;i<4;i++)y.drawImage(video,w*(i%2?.62:.38)-f/2,h*(i>1?.62:.38)-f/2,f,f,i%2*f,(i>>1)*f,f,f);
+    const d=y.getImageData(0,0,n,n).data;for(let v=1;v<n-1;v++)for(let u=1;u<n-1;u++){const i=(v*n+u)*4+1,l=4*d[i]-d[i-4]-d[i+4]-d[i-n*4]-d[i+n*4];s+=l*l}
+    if(s>best*1.03){best=s;x.drawImage(video,0,0,w,h)}
+  }
 }
 async function keep(){const{blob,quad}=held;shots++;
   if(!target){target=await newDoc();navigator.storage?.persist?.().catch(()=>{})}
@@ -260,7 +274,7 @@ document.addEventListener('visibilitychange',()=>{if(cam.hidden)return;if(held)r
 $('scan').onclick=()=>openCam();$('more').onclick=()=>openCam(cur.id);
 let into=null;
 $('import').onclick=()=>{into=null;$('file').click()};$('moreph').onclick=()=>{into=cur.id;$('file').click()};
-$('native').onclick=()=>{into=target;$('snap').click()};
+$('hd').onclick=$('native').onclick=()=>{into=target;$('snap').click()};
 for(const f of['file','snap'])$(f).onchange=async e=>{const list=[...e.target.files];e.target.value='';if(!list.length)return;cam.hidden=true;loopId++;stopCam();
   try{await addFiles(list,into)}catch(x){oops('That picture could not be added.',x)}};
 
