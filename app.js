@@ -5,7 +5,7 @@ const pref=(k,v)=>{try{if(v===undefined)return localStorage.getItem('scanner-'+k
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 let toastT;const toast=(s,ms=3500)=>{$('toast').textContent=s;$('toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').hidden=true,ms)};
 const oops=(what,e)=>{console.error(e);toast(what+(e?.name==='QuotaExceededError'?' The phone is out of space for this app.':''),6000)};
-const inClaude=!!self.claude,VERSION=4; /* keep in step with V in sw.js */
+const inClaude=!!self.claude,VERSION=5; /* keep in step with V in sw.js */
 
 /* ---------- storage: docs {id,name,made,pages:[ids],text}, pages {id,doc,src,quad,mode,out,thumb,w,h,a4,words,text} ---------- */
 const mem={docs:new Map(),pages:new Map()};

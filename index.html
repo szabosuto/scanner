@@ -66,7 +66,7 @@ main{padding-bottom:calc(110px + var(--bot))}
 .full{position:fixed;inset:0;background:#111;color:#fff;z-index:20;display:flex;flex-direction:column;padding-top:var(--top);padding-bottom:var(--bot)}
 .full .bar{display:flex;align-items:center;justify-content:space-between;min-height:54px;padding:0 10px;gap:6px}
 .full .bar b{font-weight:600}
-.txt{min-height:46px;padding:0 12px;font-weight:600}
+.txt{white-space:nowrap;min-height:46px;padding:0 12px;font-weight:600}
 .stage{flex:1;position:relative;min-height:0;overflow:hidden}
 #shot{position:absolute;inset:8px 14px;width:calc(100% - 28px);height:calc(100% - 16px);object-fit:contain}
 #crop{position:absolute;touch-action:none}
@@ -182,7 +182,7 @@ dialog .note{margin-bottom:6px}
 </section>
 
 <section id="cam" class="full" hidden>
-  <div class="bar"><button class="txt" id="camx">Cancel</button><button class="txt" id="hd">Full-quality photo</button><button class="txt" id="auto" aria-pressed="false">Auto: off</button><button class="txt" id="torch" aria-pressed="false" hidden>Light</button></div>
+  <div class="bar"><button class="txt" id="camx">Cancel</button><button class="txt" id="hd">HD photo</button><button class="txt" id="auto" aria-pressed="false">Auto: off</button><button class="txt" id="torch" aria-pressed="false" hidden>Light</button></div>
   <div class="stage" id="camstage">
     <video playsinline muted autoplay></video>
     <canvas id="still" hidden></canvas>

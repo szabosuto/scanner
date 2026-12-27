@@ -39,14 +39,15 @@ function gradients(im,blur){
    near: where it was a moment ago, which settles a close call between two outlines. */
 function findPage(full,near){
   const im=shrink(full,300),{w,h}=im,G=gradients(im,2),n=w*h,{gx,gy,mag,lum}=G;
-  const sorted=Float32Array.from(mag).sort(),cut=Math.max(5,Math.min(sorted[Math.floor(n*.88)],14));
+  const sorted=Float32Array.from(mag).sort(),cut=Math.max(5,Math.min(sorted[Math.floor(n*.88)],14)),
+    faint=Math.max(3.5,Math.min(cut,sorted[Math.floor(n*.6)]));
   const edge=new Uint8Array(n),T=180,R=Math.ceil(Math.hypot(w,h)),acc=new Float32Array(T*(2*R+1)),cos=[],sin=[];
   for(let t=0;t<T;t++){cos[t]=Math.cos(t*Math.PI/T);sin[t]=Math.sin(t*Math.PI/T)}
-  for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){const i=y*w+x,m=mag[i];if(m<cut)continue;
+  for(let y=2;y<h-2;y++)for(let x=2;x<w-2;x++){const i=y*w+x,m=mag[i];if(m<faint)continue;
     const ax=Math.abs(gx[i]),ay=Math.abs(gy[i]);
     const s=ay<ax*.4?1:ax<ay*.4?w:(gx[i]*gy[i]>0?w+1:w-1);
     if(m<mag[i-s]||m<mag[i+s])continue;
-    edge[i]=1;const t0=Math.round(Math.atan2(gy[i],gx[i])*T/Math.PI),v=Math.min(m,16)+8;
+    edge[i]=m<cut?1:2;const t0=Math.round(Math.atan2(gy[i],gx[i])*T/Math.PI),v=m<cut?m*.7:Math.min(m,16)+8;
     for(let k=-4;k<=4;k++){const t=((t0+k)%T+T)%T;acc[t*(2*R+1)+Math.round(x*cos[t]+y*sin[t])+R]+=v}}
   /* Peaks, kept apart by direction: V lines are upright, H lines are level. */
   const V=[],H=[],W=2*R+1,cells=[],MOST=26;
@@ -63,22 +64,25 @@ function findPage(full,near){
   const meet=(a,b)=>{const d=a.c*b.s-a.s*b.c;return Math.abs(d)<.2?null:[(a.r*b.s-b.r*a.s)/d,(a.c*b.r-b.c*a.r)/d]};
   const P=V.map(v=>H.map(l=>meet(v,l)));
   /* For a side from p to q on line l: [share that lies on a real edge, share where the inside (+1: right or down) is brighter]. */
+  /* Mean colour along a side, some pixels off it. */
+  const strip=(p,q,l,off)=>{let r=0,g=0,b=0,m=0;for(let k=1;k<24;k++)for(let o=0;o<3;o++){const e=off+Math.sign(off)*o*1.5,X=Math.round(mix(p[0],q[0],k/24)+l.c*e),Y=Math.round(mix(p[1],q[1],k/24)+l.s*e);
+    if(X<0||Y<0||X>=w||Y>=h)continue;const i=(Y*w+X)*4;r+=im.data[i];g+=im.data[i+1];b+=im.data[i+2];m++}return m>8?[r/m,g/m,b/m]:null};
   const side=(p,q,l,inward)=>{
-    if(l.border)return[.42,.4];
+    if(l.border){const c=strip(p,q,l,4*inward);return[.6,.4,c,c]}
     const N=Math.max(16,Math.round(dist(p,q)/4));let hit=0,br=0,m=0;
     const nx=l.c,ny=l.s,sg=(Math.abs(nx)>Math.abs(ny)?Math.sign(nx):Math.sign(ny))*inward;
     for(let k=1;k<N;k++){const x=mix(p[0],q[0],k/N),y=mix(p[1],q[1],k/N);if(x<3||y<3||x>w-4||y>h-4){m+=.5;hit+=.2;continue}m++;
-      let ok=0;for(let o=-2;o<=2&&!ok;o++){const X=Math.round(x+nx*o),Y=Math.round(y+ny*o),i=Y*w+X;if(edge[i]&&Math.abs(gx[i]*nx+gy[i]*ny)>.86*mag[i])ok=1}
+      let ok=0;for(let o=-2;o<=2&&ok<1;o++){const X=Math.round(x+nx*o),Y=Math.round(y+ny*o),i=Y*w+X;if(edge[i]&&Math.abs(gx[i]*nx+gy[i]*ny)>.86*mag[i])ok=Math.max(ok,edge[i]>1?1:.5)}
       hit+=ok;
       const at=o=>{const X=Math.round(x+nx*o*sg),Y=Math.round(y+ny*o*sg);return X<0||Y<0||X>=w||Y>=h?null:lum[Y*w+X]},a=at(5),b=at(-5);
       if(a!==null&&b!==null&&a>b+4)br++}
-    return[hit/m,br/m]};
+    return[hit/m,br/m,strip(p,q,l,5*sg),strip(p,q,l,-5*sg)]};
   /* Whether an edge runs on past the corner q. It does at a printed band or a table, not at the end of the sheet. */
   const runsOn=(p,q,l)=>{
     if(l.border)return 0;
     const L=dist(p,q),dx=(q[0]-p[0])/L,dy=(q[1]-p[1])/L,N=9;let hit=0,m=0;
     for(let k=3;k<3+N;k++){const x=q[0]+dx*k,y=q[1]+dy*k;if(x<3||y<3||x>w-4||y>h-4)break;m++;
-      for(let o=-1;o<=1;o++){const X=Math.round(x+l.c*o),Y=Math.round(y+l.s*o),i=Y*w+X;if(edge[i]&&Math.abs(gx[i]*l.c+gy[i]*l.s)>.86*mag[i]){hit++;break}}}
+      for(let o=-1;o<=1;o++){const X=Math.round(x+l.c*o),Y=Math.round(y+l.s*o),i=Y*w+X;if(edge[i]>1&&Math.abs(gx[i]*l.c+gy[i]*l.s)>.86*mag[i]){hit++;break}}}
     return m>=6&&hit/m>.7?1:0};
   /* Each side is shared by many outlines, so it is measured once. */
   const nv=V.length,nh=H.length,sides=[new Map(),new Map(),new Map(),new Map()],ends=[new Map(),new Map()];
@@ -88,6 +92,13 @@ function findPage(full,near){
   const levelEnds=(i,j,k)=>once(ends[0],(i*nv+j)*nh+k,()=>runsOn(P[i][k],P[j][k],H[k])+runsOn(P[j][k],P[i][k],H[k]));
   const uprightEnds=(k,l,i)=>once(ends[1],(k*nh+l)*nv+i,()=>runsOn(P[i][k],P[i][l],V[i])+runsOn(P[i][l],P[i][k],V[i]));
   /* A corner may lie a little outside the picture. */
+  /* What lies outside should look like the table, not like the page. A side whose outside looks like the page is a line printed
+     on it; a side on the picture's rim that shows the table is not where the page ends. */
+  const apart=(a,b)=>a&&b?Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]):999;
+  const odd=S=>{let bad=0;for(const s of S){let table=999,paper=999;
+      for(const t of S)if(t!==s){if(!t[1].border)table=Math.min(table,apart(s[0][3],t[0][3]));paper=Math.min(paper,apart(s[0][3],t[0][2]))}
+      if(s[1].border){if(table<paper*.6&&paper>25)bad+=.15}else if(paper<table*.6&&table>25)bad+=.12}return bad};
+  const tilt=(a,b)=>Math.acos(Math.min(1,Math.abs(a.c*b.c+a.s*b.s)))*180/Math.PI;
   let best=null;const lim=22,ok=P.map(r=>r.map(p=>p&&p[0]>-lim&&p[1]>-lim&&p[0]<w+lim&&p[1]<h+lim));
   for(let i=0;i<nv;i++)for(let j=0;j<nv;j++){if(i===j)continue;
     for(let k=0;k<nh;k++){if(!ok[i][k]||!ok[j][k])continue;const a=P[i][k],b=P[j][k];if(b[0]-a[0]<w*.12)continue;
@@ -98,13 +109,17 @@ function findPage(full,near){
         const borders=(V[i].border|0)+(V[j].border|0)+(H[k].border|0)+(H[l].border|0);if(borders>2)continue;
         const s1=dist(a,b),s2=dist(b,c),s3=dist(c,d),s4=dist(d,a);
         if(Math.min(s1,s3)/Math.max(s1,s3)<.45||Math.min(s2,s4)/Math.max(s2,s4)<.45)continue;
+        /* A flat sheet seen by a camera: opposite sides stay nearly parallel, however it is held. */
+        const lean=Math.max(tilt(H[k],H[l]),tilt(V[i],V[j]));if(lean>28)continue;
         const S1=level(i,j,l,-1,1);if(S1[0]<.3)continue;const S2=upright(k,l,i,1,2);if(S2[0]<.3)continue;const S3=upright(k,l,j,-1,3);if(S3[0]<.3)continue;
         const mean=(top[0]+S1[0]+S2[0]+S3[0])/4,min=Math.min(top[0],S1[0],S2[0],S3[0]),bright=(top[1]+S1[1]+S2[1]+S3[1])/4;
         if(mean<.58)continue;
-        let score=.65*mean+.35*min+.6*Math.sqrt(A)+.12*bright-.04*borders;
+        let score=.65*mean+.35*min+.6*Math.sqrt(A)+.1*bright-.02*borders-.012*Math.max(0,lean-8);
         if(near){const off=Math.max(...q.map((p,i)=>Math.hypot(p[0]/w-near[i][0],p[1]/h-near[i][1])));if(off<.06)score+=.1*(1-off/.06)}
         if(best&&score<=best.score)continue;
         score-=.12*(levelEnds(i,j,k)+levelEnds(i,j,l)+uprightEnds(k,l,i)+uprightEnds(k,l,j));
+        if(best&&score<=best.score)continue;
+        score-=odd([[top,H[k]],[S1,H[l]],[S2,V[i]],[S3,V[j]]]);
         if(!best||score>best.score)best={score,mean,min,q}}}}
   if(!best)return null;
   return{score:best.score,mean:best.mean,quad:best.q.map(p=>[(p[0]+.5)/w,(p[1]+.5)/h])};
@@ -184,8 +199,10 @@ function paperMap(im){
   for(let c=0;c<N;c++){const x=c%cw,y=c/cw|0;let m=0;
     for(let v=-3;v<=3;v++)for(let u=-3;u<=3;u++){const X=x+u,Y=y+v;if(X>=0&&Y>=0&&X<cw&&Y<ch)m=Math.max(m,L[Y*cw+X])}
     if(L[c]>ref*.3&&L[c]>m*.8&&Math.abs(g[0][c]/L[c]-rl)<.09&&Math.abs(g[2][c]/L[c]-bl)<.12){ok[c]=1;good++}}
-  /* Mostly picture, hardly any paper: one even correction, so its colours stay true. */
-  if(good<N*.22){for(let c=0;c<N;c++){g[0][c]=g[1][c]=g[2][c]=Math.max(ref,120)}return{g,cw,ch,cell}}
+  /* Mostly picture, or a coloured cover: one even correction, so its colours stay true. Lamps tint paper from blue to
+     orange, but never green, purple or strongly red or blue. */
+  const gl=(1-.3*rl-.11*bl)/.59,green=gl/((rl+bl)/2),warm=rl/Math.max(.01,bl);
+  if(good<N*.4||green>1.25||green<.78||warm>2.8||warm<.45){for(let c=0;c<N;c++){g[0][c]=g[1][c]=g[2][c]=Math.max(ref,120)}return{g,cw,ch,cell,picture:true}}
   for(let left=N-good,guard=0;left&&guard<200;guard++){const add=[];
     for(let c=0;c<N;c++)if(!ok[c]){const x=c%cw,y=c/cw|0;let n=0,s=[0,0,0];
       for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++){const X=x+u,Y=y+v,i=Y*cw+X;if(X>=0&&Y>=0&&X<cw&&Y<ch&&ok[i]){n++;for(let k=0;k<3;k++)s[k]+=g[k][i]}}
@@ -211,7 +228,7 @@ function soften(src,w,h){
 /* mode: colour (white paper, true colours), photo (as taken), grey, bw. */
 function clean(im,mode){
   if(mode==='photo')return im;
-  const{w,h,data}=im,{g,cw,ch,cell}=paperMap(im),[R,G,B]=g,ONE=200,lum=new Uint8Array(w*h),fit=v=>v>255?255:v;
+  const{w,h,data}=im,{g,cw,ch,cell,picture}=paperMap(im),[R,G,B]=g,ONE=200,lum=new Uint8Array(w*h),fit=v=>v>255?255:v;
   /* 1. Divide by the paper, so that bare paper is ONE everywhere. */
   for(let y=0,j=0,p=0;y<h;y++){
     const cy=Math.max(0,Math.min(ch-1.001,(y+.5)/cell-.5)),yi=cy|0,fy=cy-yi,r0=yi*cw,r1=Math.min(ch-1,yi+1)*cw;
@@ -220,22 +237,22 @@ function clean(im,mode){
       const a=(1-fx)*(1-fy)/ONE,b=fx*(1-fy)/ONE,c=(1-fx)*fy/ONE,d=fx*fy/ONE;
       const r=fit(data[j]/(R[r0+xi]*a+R[r0+xj]*b+R[r1+xi]*c+R[r1+xj]*d)),gr=fit(data[j+1]/(G[r0+xi]*a+G[r0+xj]*b+G[r1+xi]*c+G[r1+xj]*d)),bb=fit(data[j+2]/(B[r0+xi]*a+B[r0+xj]*b+B[r1+xi]*c+B[r1+xj]*d));
       data[j]=r;data[j+1]=gr;data[j+2]=bb;lum[p]=r*.3+gr*.59+bb*.11+.5}}
-  const soft=soften(lum,w,h),sharp=1.5;
+  const soft=soften(lum,w,h),sharp=picture?.7:1.5;
   /* 2. How dark the ink came out. Small print is photographed as grey, so that level becomes black. */
   const hist=new Uint32Array(256);let n=0;
   for(let p=0;p<lum.length;p+=3){const l=lum[p]+(lum[p]-soft[p])*sharp;if(l<ONE*.72&&soft[p]-lum[p]>4){const j=p*4,m=Math.max(data[j],data[j+1],data[j+2]);
     if(m-Math.min(data[j],data[j+1],data[j+2])<m*.3+6){hist[l<0?0:l|0]++;n++}}}
   let ink=0;if(n>200)for(let t=0;ink<255&&(t+=hist[ink])<n*.45;)ink++;
-  ink=Math.min(.46,Math.max(.1,ink/ONE));
+  ink=picture?.03:Math.min(.46,Math.max(.1,ink/ONE));
   const curve=(lo,hi,smooth)=>Float32Array.from({length:1024},(_,i)=>{let t=Math.min(1,Math.max(0,((i-256)/ONE-lo)/(hi-lo)));if(smooth)t=t*t*(3-2*t);return 255*t});
-  const plain=curve(.1,.93),dark=mode==='bw'?curve(.5,.82,true):curve(ink,.93);
+  const top=picture?1.05:.93,plain=curve(picture?.03:.1,top),dark=mode==='bw'?curve(.5,.82,true):curve(ink,top);
   /* 3. Sharpen, then set black and white. Greys are pushed to black ink; real colours keep their own tone. */
   for(let p=0,j=0;p<lum.length;p++,j+=4){
     let e=lum[p]-soft[p];e=e>2?(e-2)*sharp:e<-2?(e+2)*sharp:0;
     const l=lum[p]+e;
     if(mode!=='colour'){data[j]=data[j+1]=data[j+2]=dark[Math.max(0,Math.min(1023,l+256))|0];continue}
     let r=data[j]+e,gr=data[j+1]+e,b=data[j+2]+e;
-    const m=Math.max(data[j],data[j+1],data[j+2],1),sat=(m-Math.min(data[j],data[j+1],data[j+2]))/m,c=sat<.1?0:sat>.26?1:(sat-.1)/.16,s=.7+.65*c;
+    const m=Math.max(data[j],data[j+1],data[j+2],1),sat=(m-Math.min(data[j],data[j+1],data[j+2]))/m,c=sat<.1?0:sat>.26?1:(sat-.1)/.16,s=picture?1.05:.7+.65*c;
     r=l+(r-l)*s+256;gr=l+(gr-l)*s+256;b=l+(b-l)*s+256;
     r=r<0?0:r>1023?1023:r|0;gr=gr<0?0:gr>1023?1023:gr|0;b=b<0?0:b>1023?1023:b|0;
     data[j]=dark[r]+(plain[r]-dark[r])*c;data[j+1]=dark[gr]+(plain[gr]-dark[gr])*c;data[j+2]=dark[b]+(plain[b]-dark[b])*c}
