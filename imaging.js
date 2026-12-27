@@ -35,8 +35,9 @@ function gradients(im,blur){
   return{gx,gy,mag,lum,w,h};
 }
 
-/* Finds the sheet of paper. Returns {quad:[tl,tr,br,bl] in 0..1, score} or null. */
-function findPage(full){
+/* Finds the sheet of paper. Returns {quad:[tl,tr,br,bl] in 0..1, score} or null.
+   near: where it was a moment ago, which settles a close call between two outlines. */
+function findPage(full,near){
   const im=shrink(full,300),{w,h}=im,G=gradients(im,2),n=w*h,{gx,gy,mag,lum}=G;
   const sorted=Float32Array.from(mag).sort(),cut=Math.max(5,Math.min(sorted[Math.floor(n*.88)],14));
   const edge=new Uint8Array(n),T=180,R=Math.ceil(Math.hypot(w,h)),acc=new Float32Array(T*(2*R+1)),cos=[],sin=[];
@@ -90,7 +91,9 @@ function findPage(full){
         const S=[side(a,b,H[k],cx,cy),side(b,c,V[j],cx,cy),side(c,d,H[l],cx,cy),side(d,a,V[i],cx,cy)];
         const hits=S.map(s=>s[0]),mean=(hits[0]+hits[1]+hits[2]+hits[3])/4,min=Math.min(...hits),bright=S.reduce((s,x)=>s+x[1],0)/4;
         if(mean<.5)continue;
-        let score=.65*mean+.35*min+.6*Math.sqrt(A)+.12*bright-.04*borders;if(best&&score<=best.score)continue;
+        let score=.65*mean+.35*min+.6*Math.sqrt(A)+.12*bright-.04*borders;
+        if(near){const off=Math.max(...q.map((p,i)=>Math.hypot(p[0]/w-near[i][0],p[1]/h-near[i][1])));if(off<.06)score+=.1*(1-off/.06)}
+        if(best&&score<=best.score)continue;
         score-=.12*(runsOn(a,b,H[k])+runsOn(b,a,H[k])+runsOn(b,c,V[j])+runsOn(c,b,V[j])+runsOn(c,d,H[l])+runsOn(d,c,H[l])+runsOn(d,a,V[i])+runsOn(a,d,V[i]));
         if(!best||score>best.score)best={score,mean,min,q}}}}
   if(!best||best.mean<.58||best.min<.3)return null;
@@ -205,12 +208,24 @@ function clean(im,mode){
   return im;
 }
 
-const api={shrink,findPage,refine,aspect,warp,clean};
+/* Steadies the live outline. Small wobbles are averaged out, real movement is followed quickly,
+   and a single wrong or missed frame changes nothing. step(quad or null) returns the outline to show, or null. */
+function tracker(){
+  let cur=null,missed=0,jumps=0;
+  return{step(q){
+    if(!q){if(++missed>4)cur=null;return cur}
+    missed=0;if(!cur){jumps=0;return cur=q.map(p=>[...p])}
+    if(Math.max(...q.map((p,i)=>dist(p,cur[i])))>.07){if(++jumps>=3){jumps=0;cur=q.map(p=>[...p])}return cur}
+    jumps=0;return cur=cur.map((c,i)=>{const a=Math.min(.75,.1+dist(q[i],c)*14);return[mix(c[0],q[i][0],a),mix(c[1],q[i][1],a)]});
+  }};
+}
+
+const api={tracker,shrink,findPage,refine,aspect,warp,clean};
 self.Imaging=api;
 if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope)self.onmessage=e=>{
-  const{id,job,buf,w,h,quad,mode,max}=e.data,im={data:new Uint8ClampedArray(buf),w,h};
+  const{id,job,buf,w,h,quad,mode,max,near}=e.data,im={data:new Uint8ClampedArray(buf),w,h};
   try{
-    if(job==='find'){const f=findPage(im);self.postMessage({id,out:f&&{...f,quad:quad?f.quad:refine(im,f.quad)}})}
+    if(job==='find'){const f=findPage(im,near);self.postMessage({id,out:f&&{...f,quad:quad?f.quad:refine(im,f.quad)}})}
     else{const o=clean(warp(im,quad,max),mode);self.postMessage({id,out:{buf:o.data.buffer,w:o.w,h:o.h,a4:o.a4}},[o.data.buffer])}
   }catch(err){self.postMessage({id,err:String(err)})}
 };

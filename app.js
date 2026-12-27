@@ -30,12 +30,12 @@ try{worker=new Worker('imaging.js');
 /* job: find | make. Runs in the worker, or here if the worker cannot start. */
 const pixels=(job,im,o={})=>{
   const here=async d=>{const I=self.Imaging,x={data:d,w:im.width,h:im.height};
-    if(job==='find'){const f=I.findPage(x);return f&&{...f,quad:o.quick?f.quad:I.refine(x,f.quad)}}
+    if(job==='find'){const f=I.findPage(x,o.near);return f&&{...f,quad:o.quick?f.quad:I.refine(x,f.quad)}}
     const r=I.clean(I.warp(x,o.quad,o.max),o.mode);return{buf:r.data.buffer,w:r.w,h:r.h,a4:r.a4}};
   if(!worker)return here(im.data);
   return new Promise((ok,no)=>{const id=++seq,copy=o.keep||job==='find'&&!o.quick?im.data.slice():im.data;
     waits.set(id,{ok,no,redo:()=>here(copy.byteLength?copy:im.data).then(ok,no)});
-    worker.postMessage({id,job,buf:copy.buffer,w:im.width,h:im.height,quad:o.quick||o.quad,mode:o.mode,max:o.max})})};
+    worker.postMessage({id,job,buf:copy.buffer,w:im.width,h:im.height,quad:o.quick||o.quad,mode:o.mode,max:o.max,near:o.near})})};
 const toBlob=(c,q=.85)=>new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(Error('No picture')),'image/jpeg',q));
 const canvas=(w,h)=>el('canvas',{width:w,height:h});
 const load=async blob=>{const u=URL.createObjectURL(blob),i=new Image;i.src=u;try{await i.decode()}finally{setTimeout(()=>URL.revokeObjectURL(u),2000)}return i};
@@ -186,14 +186,14 @@ addEventListener('resize',()=>{fitCrop();fitCam()});
 
 /* ---------- camera ---------- */
 const cam=$('cam'),video=cam.querySelector('video'),over=cam.querySelector('svg.o'),poly=over.querySelector('polygon');
-let stream=null,target=null,shots=0,camBox=null,auto=pref('auto')==='on',held=null,loopId=0;
+let stream=null,target=null,shots=0,camBox=null,auto=pref('auto')==='on',held=null,seenAt=null,loopId=0;
 const tip=s=>{if($('tip').textContent!==s)$('tip').textContent=s};
 const small=canvas(1,1);
 function fitCam(){if(!video.videoWidth)return;const s=$('camstage').getBoundingClientRect(),k=Math.min(s.width/video.videoWidth,s.height/video.videoHeight),w=video.videoWidth*k,h=video.videoHeight*k;
   camBox=[w,h];Object.assign(over.style,{left:(s.width-w)/2+'px',top:(s.height-h)/2+'px',width:w+'px',height:h+'px'})}
 async function openCam(docId,n=0){
   target=docId||null;shots=n;cam.hidden=false;
-  $('nocam').hidden=true;endAsk();$('shutter').disabled=true;$('torch').hidden=true;$('tip').hidden=false;poly.setAttribute('hidden','');tip('Starting camera…');drawAuto();
+  $('nocam').hidden=true;endAsk();seenAt=null;$('shutter').disabled=true;$('torch').hidden=true;$('tip').hidden=false;poly.setAttribute('hidden','');tip('Starting camera…');drawAuto();
   const id=++loopId;
   try{
     if(!navigator.mediaDevices?.getUserMedia)throw Error('none');
@@ -209,21 +209,26 @@ function closeCam(){loopId++;stopCam();endAsk();cam.hidden=true;if(target&&shots
 video.onresize=fitCam;
 /* Looks for the page a few times a second. With Auto on, a page held still for about a second is taken by itself. */
 async function watch(id){
-  let prev=null,still=0,armed=true,taken=null,gone=0;
+  let prev=null,still=0,armed=true,taken=null,gone=0,track=self.Imaging.tracker(),goal=null,drawn=null,last=0;
+  /* Between looks, the outline glides to where the page was last seen. */
+  const glide=t=>{if(id!==loopId||!stream)return;requestAnimationFrame(glide);const k=1-Math.exp(-(t-last)/90);last=t;
+    if(held)return;if(!goal){drawn=null;outline(null);return}
+    drawn=drawn?drawn.map((p,i)=>[p[0]+(goal[i][0]-p[0])*k,p[1]+(goal[i][1]-p[1])*k]):goal;outline(drawn)};
+  requestAnimationFrame(glide);
   while(id===loopId&&stream){
-    await new Promise(r=>setTimeout(r,90));if(!video.videoWidth||document.hidden||held){prev=null;continue}
+    await new Promise(r=>setTimeout(r,90));if(!video.videoWidth||document.hidden||held){prev=goal=null;if(held)track=self.Imaging.tracker();continue}
     const k=300/Math.max(video.videoWidth,video.videoHeight);small.width=Math.round(video.videoWidth*k);small.height=Math.round(video.videoHeight*k);
     const x=small.getContext('2d',{willReadFrequently:true});x.drawImage(video,0,0,small.width,small.height);
-    const f=await pixels('find',x.getImageData(0,0,small.width,small.height),{quick:true}).catch(()=>null);if(id!==loopId)return;if(held)continue;
-    if(!f){poly.setAttribute('hidden','');still=0;prev=null;if(++gone>2)armed=true;tip('Point at a page');continue}
+    const f=await pixels('find',x.getImageData(0,0,small.width,small.height),{quick:true,near:goal}).catch(()=>null);if(id!==loopId)return;if(held)continue;
+    const q=goal=seenAt=track.step(f&&f.quad);
+    if(!q){still=0;prev=null;if(++gone>2)armed=true;tip('Point at a page');continue}
     gone=0;const far=(a,b)=>Math.max(...a.map((p,i)=>Math.hypot(p[0]-b[i][0],p[1]-b[i][1])));
-    poly.setAttribute('points',f.quad.map(p=>p[0]*camBox[0]+','+p[1]*camBox[1]).join(' '));poly.removeAttribute('hidden');
-    if(taken&&far(f.quad,taken)>.1)armed=true;
-    const now=performance.now();if(!prev||far(f.quad,prev)>.025){prev=f.quad;still=now}
+    if(taken&&far(q,taken)>.1)armed=true;
+    const now=performance.now();if(!prev||far(q,prev)>.025){prev=q;still=now}
     if(!auto){tip('Page found');continue}
     if(!armed){tip('Point at the next page');continue}
     tip('Hold still');
-    if(now-still>1000&&f.mean>.8){taken=f.quad;armed=false;await take()}
+    if(now-still>1000&&f&&f.mean>.8){taken=q;armed=false;await take()}
   }
 }
 /* A taken page stays on screen with its border drawn, and nothing more is scanned until the person says so. */
@@ -236,7 +241,7 @@ async function take(){
   $('flash').classList.remove('on');void $('flash').offsetWidth;$('flash').classList.add('on');outline(null);tip('Finding the borders…');
   cam.querySelector('.shoot').hidden=true;$('ask').hidden=false;$('auto').disabled=true;$('next').disabled=$('fin').disabled=true;
   try{
-    const f=await pixels('find',x.getImageData(0,0,c.width,c.height)),b=await toBlob(c,.93);if(held!==me)return;
+    const f=await pixels('find',x.getImageData(0,0,c.width,c.height),{near:seenAt}),b=await toBlob(c,.93);if(held!==me)return;
     me.quad=f?.quad||null;me.blob=b;fitCam();outline(me.quad);
     tip(f?'Borders found. Scan another page?':'No borders seen. Retake, or set them later');$('next').disabled=$('fin').disabled=false;
   }catch(e){if(held===me){endAsk();oops('That page could not be taken.',e)}}
