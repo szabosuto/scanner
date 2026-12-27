@@ -35,7 +35,7 @@ function gradients(im,blur){
   return{gx,gy,mag,lum,w,h};
 }
 
-/* Finds the sheet of paper. Returns {quad:[tl,tr,br,bl] in 0..1, score} or null.
+/* Finds the sheet of paper. Returns {quad:[tl,tr,br,bl], score} or null, in shares of the width and height.
    near: where it was a moment ago, which settles a close call between two outlines. */
 function findPage(full,near){
   const im=shrink(full,300),{w,h}=im,G=gradients(im,2),n=w*h,{gx,gy,mag,lum}=G;
@@ -49,21 +49,24 @@ function findPage(full,near){
     edge[i]=1;const t0=Math.round(Math.atan2(gy[i],gx[i])*T/Math.PI),v=Math.min(m,16)+8;
     for(let k=-4;k<=4;k++){const t=((t0+k)%T+T)%T;acc[t*(2*R+1)+Math.round(x*cos[t]+y*sin[t])+R]+=v}}
   /* Peaks, kept apart by direction: V lines are upright, H lines are level. */
-  const cells=[];for(let i=0;i<acc.length;i++)if(acc[i]>300)cells.push(i);
+  const V=[],H=[],W=2*R+1,cells=[],MOST=26;
+  for(let t=0;t<T;t++)for(let r=2;r<W-2;r++){const i=t*W+r,v=acc[i];if(v<260)continue;
+    let top=true;for(let dt=-2;dt<=2&&top;dt++){let T2=t+dt,mirror=false;if(T2<0){T2+=T;mirror=true}else if(T2>=T){T2-=T;mirror=true}
+      for(let dr=-2;dr<=2;dr++){if(!dt&&!dr)continue;const o=acc[T2*W+(mirror?W-1-r:r)+dr];if(o>v||o===v&&(dt<0||!dt&&dr<0)){top=false;break}}}
+    if(top)cells.push(i)}
   cells.sort((a,b)=>acc[b]-acc[a]);
-  const V=[],H=[],W=2*R+1;
-  for(const c of cells.slice(0,6000)){const t=Math.floor(c/W),r=c%W-R,L=(t<45||t>=135)?V:H;if(L.length>=16)continue;
-    if(L.some(l=>{let dt=Math.abs(l.t-t),lr=l.r;if(dt>90){dt=180-dt;lr=-lr}return dt<=5&&Math.abs(lr-r)<=5}))continue;
+  for(const c of cells){const t=Math.floor(c/W),r=c%W-R,L=(t<45||t>=135)?V:H;if(L.length>=MOST)continue;
+    if(L.some(l=>{let dt=Math.abs(l.t-t),lr=l.r;if(dt>90){dt=180-dt;lr=-lr}return dt<=4&&Math.abs(lr-r)<=4}))continue;
     L.push({t,r,c:cos[t],s:sin[t]})}
   const frame=[{c:1,s:0,r:2},{c:1,s:0,r:w-3}],frameH=[{c:0,s:1,r:2},{c:0,s:1,r:h-3}];
   for(const f of frame)V.push({...f,border:1});for(const f of frameH)H.push({...f,border:1});
   const meet=(a,b)=>{const d=a.c*b.s-a.s*b.c;return Math.abs(d)<.2?null:[(a.r*b.s-b.r*a.s)/d,(a.c*b.r-b.c*a.r)/d]};
   const P=V.map(v=>H.map(l=>meet(v,l)));
-  /* Share of a side that lies on a real edge, and whether the inside is the brighter part. */
-  const side=(p,q,l,cx,cy)=>{
+  /* For a side from p to q on line l: [share that lies on a real edge, share where the inside (+1: right or down) is brighter]. */
+  const side=(p,q,l,inward)=>{
     if(l.border)return[.42,.4];
     const N=Math.max(16,Math.round(dist(p,q)/4));let hit=0,br=0,m=0;
-    const nx=l.c,ny=l.s,sg=Math.sign((cx-p[0])*nx+(cy-p[1])*ny)||1;
+    const nx=l.c,ny=l.s,sg=(Math.abs(nx)>Math.abs(ny)?Math.sign(nx):Math.sign(ny))*inward;
     for(let k=1;k<N;k++){const x=mix(p[0],q[0],k/N),y=mix(p[1],q[1],k/N);if(x<3||y<3||x>w-4||y>h-4){m+=.5;hit+=.2;continue}m++;
       let ok=0;for(let o=-2;o<=2&&!ok;o++){const X=Math.round(x+nx*o),Y=Math.round(y+ny*o),i=Y*w+X;if(edge[i]&&Math.abs(gx[i]*nx+gy[i]*ny)>.86*mag[i])ok=1}
       hit+=ok;
@@ -77,27 +80,34 @@ function findPage(full,near){
     for(let k=3;k<3+N;k++){const x=q[0]+dx*k,y=q[1]+dy*k;if(x<3||y<3||x>w-4||y>h-4)break;m++;
       for(let o=-1;o<=1;o++){const X=Math.round(x+l.c*o),Y=Math.round(y+l.s*o),i=Y*w+X;if(edge[i]&&Math.abs(gx[i]*l.c+gy[i]*l.s)>.86*mag[i]){hit++;break}}}
     return m>=6&&hit/m>.7?1:0};
-  let best=null;const lim=4;
-  const inside=p=>p&&p[0]>-lim&&p[1]>-lim&&p[0]<w+lim&&p[1]<h+lim;
-  for(let i=0;i<V.length;i++)for(let j=0;j<V.length;j++){if(i===j)continue;
-    for(let k=0;k<H.length;k++){const a=P[i][k],b=P[j][k];if(!inside(a)||!inside(b)||b[0]-a[0]<w*.12)continue;
-      for(let l=0;l<H.length;l++){if(l===k)continue;const c=P[j][l],d=P[i][l];
-        if(!inside(c)||!inside(d)||c[0]-d[0]<w*.12||d[1]-a[1]<h*.1||c[1]-b[1]<h*.1)continue;
+  /* Each side is shared by many outlines, so it is measured once. */
+  const nv=V.length,nh=H.length,sides=[new Map(),new Map(),new Map(),new Map()],ends=[new Map(),new Map()];
+  const once=(map,key,f)=>{let v=map.get(key);if(v===undefined)map.set(key,v=f());return v};
+  const level=(i,j,k,inward,which)=>once(sides[which],(i*nv+j)*nh+k,()=>side(P[i][k],P[j][k],H[k],inward));
+  const upright=(k,l,i,inward,which)=>once(sides[which],(k*nh+l)*nv+i,()=>side(P[i][k],P[i][l],V[i],inward));
+  const levelEnds=(i,j,k)=>once(ends[0],(i*nv+j)*nh+k,()=>runsOn(P[i][k],P[j][k],H[k])+runsOn(P[j][k],P[i][k],H[k]));
+  const uprightEnds=(k,l,i)=>once(ends[1],(k*nh+l)*nv+i,()=>runsOn(P[i][k],P[i][l],V[i])+runsOn(P[i][l],P[i][k],V[i]));
+  /* A corner may lie a little outside the picture. */
+  let best=null;const lim=22,ok=P.map(r=>r.map(p=>p&&p[0]>-lim&&p[1]>-lim&&p[0]<w+lim&&p[1]<h+lim));
+  for(let i=0;i<nv;i++)for(let j=0;j<nv;j++){if(i===j)continue;
+    for(let k=0;k<nh;k++){if(!ok[i][k]||!ok[j][k])continue;const a=P[i][k],b=P[j][k];if(b[0]-a[0]<w*.12)continue;
+      const top=level(i,j,k,1,0);if(top[0]<.3)continue;
+      for(let l=0;l<nh;l++){if(l===k||!ok[j][l]||!ok[i][l])continue;const c=P[j][l],d=P[i][l];
+        if(c[0]-d[0]<w*.12||d[1]-a[1]<h*.1||c[1]-b[1]<h*.1)continue;
         const q=[a,b,c,d],A=area(q)/n;if(A<.07)continue;
+        const borders=(V[i].border|0)+(V[j].border|0)+(H[k].border|0)+(H[l].border|0);if(borders>2)continue;
         const s1=dist(a,b),s2=dist(b,c),s3=dist(c,d),s4=dist(d,a);
         if(Math.min(s1,s3)/Math.max(s1,s3)<.45||Math.min(s2,s4)/Math.max(s2,s4)<.45)continue;
-        const borders=[V[i],V[j],H[k],H[l]].filter(x=>x.border).length;if(borders>2)continue;
-        const cx=(a[0]+b[0]+c[0]+d[0])/4,cy=(a[1]+b[1]+c[1]+d[1])/4;
-        const S=[side(a,b,H[k],cx,cy),side(b,c,V[j],cx,cy),side(c,d,H[l],cx,cy),side(d,a,V[i],cx,cy)];
-        const hits=S.map(s=>s[0]),mean=(hits[0]+hits[1]+hits[2]+hits[3])/4,min=Math.min(...hits),bright=S.reduce((s,x)=>s+x[1],0)/4;
-        if(mean<.5)continue;
+        const S1=level(i,j,l,-1,1);if(S1[0]<.3)continue;const S2=upright(k,l,i,1,2);if(S2[0]<.3)continue;const S3=upright(k,l,j,-1,3);if(S3[0]<.3)continue;
+        const mean=(top[0]+S1[0]+S2[0]+S3[0])/4,min=Math.min(top[0],S1[0],S2[0],S3[0]),bright=(top[1]+S1[1]+S2[1]+S3[1])/4;
+        if(mean<.58)continue;
         let score=.65*mean+.35*min+.6*Math.sqrt(A)+.12*bright-.04*borders;
         if(near){const off=Math.max(...q.map((p,i)=>Math.hypot(p[0]/w-near[i][0],p[1]/h-near[i][1])));if(off<.06)score+=.1*(1-off/.06)}
         if(best&&score<=best.score)continue;
-        score-=.12*(runsOn(a,b,H[k])+runsOn(b,a,H[k])+runsOn(b,c,V[j])+runsOn(c,b,V[j])+runsOn(c,d,H[l])+runsOn(d,c,H[l])+runsOn(d,a,V[i])+runsOn(a,d,V[i]));
+        score-=.12*(levelEnds(i,j,k)+levelEnds(i,j,l)+uprightEnds(k,l,i)+uprightEnds(k,l,j));
         if(!best||score>best.score)best={score,mean,min,q}}}}
-  if(!best||best.mean<.58||best.min<.3)return null;
-  return{score:best.score,mean:best.mean,quad:best.q.map(p=>[Math.min(1,Math.max(0,(p[0]+.5)/w)),Math.min(1,Math.max(0,(p[1]+.5)/h))])};
+  if(!best)return null;
+  return{score:best.score,mean:best.mean,quad:best.q.map(p=>[(p[0]+.5)/w,(p[1]+.5)/h])};
 }
 
 /* Pulls each side onto the exact paper edge at a larger scale. */
@@ -119,7 +129,7 @@ function refine(full,quad){
   const out=[0,1,2,3].map(i=>X(lines[(i+3)%4],lines[i]));
   /* A hair inside the edge, so no sliver of the table shows. */
   const mx=out.reduce((s,p)=>s+p[0]/4,0),my=out.reduce((s,p)=>s+p[1]/4,0);
-  return out.map((p,i)=>dist(p,q[i])<14&&isFinite(p[0])?[p[0]+(mx-p[0])*.006,p[1]+(my-p[1])*.006]:null).map((p,i)=>p?[Math.min(1,Math.max(0,p[0]/w)),Math.min(1,Math.max(0,p[1]/h))]:quad[i]);
+  return out.map((p,i)=>dist(p,q[i])<14&&isFinite(p[0])?[p[0]+(mx-p[0])*.006,p[1]+(my-p[1])*.006]:null).map((p,i)=>p?[Math.min(1,Math.max(0,p[0]/w)),Math.min(1,Math.max(0,p[1]/h))]:quad[i]).map(p=>p.map(v=>Math.min(1,Math.max(0,v))));
 }
 
 /* True width:height of the sheet from its perspective (Zhang and He's whiteboard method). */
@@ -240,11 +250,46 @@ function tracker(){
     if(!q){if(++missed>4)cur=null;return cur}
     missed=0;if(!cur){jumps=0;return cur=q.map(p=>[...p])}
     if(Math.max(...q.map((p,i)=>dist(p,cur[i])))>.07){if(++jumps>=3){jumps=0;cur=q.map(p=>[...p])}return cur}
-    jumps=0;return cur=cur.map((c,i)=>{const a=Math.min(.75,.1+dist(q[i],c)*14);return[mix(c[0],q[i][0],a),mix(c[1],q[i][1],a)]});
+    jumps=0;return cur=cur.map((c,i)=>{const a=Math.min(.7,.06+dist(q[i],c)*9);return[mix(c[0],q[i][0],a),mix(c[1],q[i][1],a)]});
   }};
 }
 
-const api={tracker,shrink,findPage,refine,aspect,warp,clean};
+/* Follows how the whole picture moves from one video frame to the next (shift, turn and zoom), much faster than looking for
+   the page again. Positions are kept in a frame of reference that moves with the page: pin() takes a quad seen on a given
+   frame into it, place() brings it back onto the current frame. A pose is [ar,ai,bx,by], meaning z -> a*z+b, in widths. */
+function motion(){
+  let last=null,pose=[1,0,0,0],W=0,H=0;
+  const grey=im=>{const{w,h,data}=im,n=w*h;let a=new Float32Array(n),b=new Float32Array(n);for(let i=0;i<n;i++)a[i]=data[i*4]*.3+data[i*4+1]*.59+data[i*4+2]*.11;
+    for(let r=0;r<2;r++){for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;b[i]=(a[x?i-1:i]+2*a[i]+a[x<w-1?i+1:i])/4}
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;a[i]=(b[y?i-w:i]+2*b[i]+b[y<h-1?i+w:i])/4}}return a};
+  /* Least squares for the move that best explains the change between two frames, refined four times. */
+  const between=(A,B,w,h)=>{
+    let ar=1,ai=0,bx=0,by=0;const cx=w/2,cy=h/2;let mean=0;for(let i=0;i<A.length;i++)mean+=B[i]-A[i];mean/=A.length;
+    for(let it=0;it<4;it++){
+      const M=[0,0,0,0,0,0,0,0,0,0],v=[0,0,0,0];
+      for(let y=2;y<h-2;y+=1)for(let x=2+(y&1);x<w-2;x+=2){const X=x-cx,Y=y-cy,u=ar*X-ai*Y+bx+cx,t=ai*X+ar*Y+by+cy;if(u<1||t<1||u>w-2.01||t>h-2.01)continue;
+        const xi=u|0,yi=t|0,fx=u-xi,fy=t-yi,i=yi*w+xi,p=B[i],q=B[i+1],r=B[i+w],s=B[i+w+1];
+        const e=A[y*w+x]+mean-(p*(1-fx)*(1-fy)+q*fx*(1-fy)+r*(1-fx)*fy+s*fx*fy);
+        const gx=(q-p)*(1-fy)+(s-r)*fy,gy=(r-p)*(1-fx)+(s-q)*fx,k=1/(1+Math.abs(e)/8),a=gx*X+gy*Y,b=gy*X-gx*Y;
+        M[0]+=k*gx*gx;M[1]+=k*gx*gy;M[2]+=k*gx*a;M[3]+=k*gx*b;M[4]+=k*gy*gy;M[5]+=k*gy*a;M[6]+=k*gy*b;M[7]+=k*a*a;M[8]+=k*a*b;M[9]+=k*b*b;
+        v[0]+=k*gx*e;v[1]+=k*gy*e;v[2]+=k*a*e;v[3]+=k*b*e}
+      const m=[[M[0],M[1],M[2],M[3],v[0]],[M[1],M[4],M[5],M[6],v[1]],[M[2],M[5],M[7],M[8],v[2]],[M[3],M[6],M[8],M[9],v[3]]];
+      for(let c=0;c<4;c++){let p=c;for(let r=c+1;r<4;r++)if(Math.abs(m[r][c])>Math.abs(m[p][c]))p=r;[m[c],m[p]]=[m[p],m[c]];if(Math.abs(m[c][c])<1)return null;
+        for(let r=0;r<4;r++)if(r!==c){const f=m[r][c]/m[c][c];for(let k=c;k<5;k++)m[r][k]-=f*m[c][k]}}
+      bx+=m[0][4]/m[0][0];by+=m[1][4]/m[1][1];ar+=m[2][4]/m[2][2];ai+=m[3][4]/m[3][3]}
+    if(Math.hypot(bx,by)>w*.15||Math.hypot(ar-1,ai)>.12)return null;
+    /* from about the centre to about the corner */
+    return[ar,ai,(bx+cx-ar*cx+ai*cy)/w,(by+cy-ai*cx-ar*cy)/w]};
+  const go=(p,[ar,ai,bx,by])=>{const y=p[1]*H/W;return[ar*p[0]-ai*y+bx,(ai*p[0]+ar*y+by)*W/H]};
+  const back=(p,[ar,ai,bx,by])=>{const x=p[0]-bx,y=p[1]*H/W-by,n=ar*ar+ai*ai;return[(ar*x+ai*y)/n,(ar*y-ai*x)/n*W/H]};
+  return{
+    see(im){const g=grey(im);if(last&&W===im.w&&H===im.h){const d=between(last,g,W,H);
+        if(d){const[a,b,x,y]=pose,[c,e,u,v]=d;pose=[c*a-e*b,c*b+e*a,c*x-e*y+u,e*x+c*y+v]}}
+      last=g;W=im.w;H=im.h;return pose},
+    pose:()=>pose,pin:(q,at)=>q.map(p=>back(p,at)),place:(q,at=pose)=>q.map(p=>go(p,at))};
+}
+
+const api={tracker,motion,shrink,findPage,refine,aspect,warp,clean};
 self.Imaging=api;
 if(typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope)self.onmessage=e=>{
   const{id,job,buf,w,h,quad,mode,max,near}=e.data,im={data:new Uint8ClampedArray(buf),w,h};

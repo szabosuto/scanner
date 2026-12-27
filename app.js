@@ -5,7 +5,7 @@ const pref=(k,v)=>{try{if(v===undefined)return localStorage.getItem('scanner-'+k
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 let toastT;const toast=(s,ms=3500)=>{$('toast').textContent=s;$('toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').hidden=true,ms)};
 const oops=(what,e)=>{console.error(e);toast(what+(e?.name==='QuotaExceededError'?' The phone is out of space for this app.':''),6000)};
-const inClaude=!!self.claude;
+const inClaude=!!self.claude,VERSION=4; /* keep in step with V in sw.js */
 
 /* ---------- storage: docs {id,name,made,pages:[ids],text}, pages {id,doc,src,quad,mode,out,thumb,w,h,a4,words,text} ---------- */
 const mem={docs:new Map(),pages:new Map()};
@@ -104,6 +104,7 @@ async function openHome(my){
   drop('home');
   $('list').replaceChildren(...tiles.map(([d,p])=>{const s=el('span',{className:'sheet'});if(p)s.append(el('img',{src:fresh('home',p.thumb),alt:''}));else s.append(el('em',{textContent:waiting?'Working…':'Empty'}));
     return el('button',{onclick:()=>go('doc-'+d.id)},s,el('b',{textContent:d.name}),el('small',{textContent:plural(d.pages.length,'page')+', '+day(d.made)}))}));
+  $('about').textContent='Version '+VERSION+(pref('camera')?', camera '+pref('camera'):'');
   $('empty').hidden=docs.length>0;$('q').hidden=!docs.length;$('none').hidden=!docs.length||hits.length>0;
 }
 $('q').oninput=show;
@@ -199,7 +200,7 @@ async function openCam(docId,n=0){
     if(!navigator.mediaDevices?.getUserMedia)throw Error('none');
     const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});
     if(id!==loopId){s.getTracks().forEach(t=>t.stop());return}
-    stream=s;video.srcObject=s;await video.play();fitCam();$('shutter').disabled=false;
+    stream=s;video.srcObject=s;await video.play();fitCam();pref('camera',video.videoWidth+' × '+video.videoHeight);$('shutter').disabled=false;
     $('torch').hidden=!s.getVideoTracks()[0].getCapabilities?.().torch;$('torch').ariaPressed='false';$('torch').textContent='Light';
     watch(id);
   }catch(e){if(id!==loopId)return;stopCam();$('tip').hidden=true;$('hd').hidden=true;$('nocam').hidden=false}
@@ -209,18 +210,24 @@ function closeCam(){loopId++;stopCam();endAsk();cam.hidden=true;if(target&&shots
 video.onresize=fitCam;
 /* Looks for the page a few times a second. With Auto on, a page held still for about a second is taken by itself. */
 async function watch(id){
-  let prev=null,still=0,armed=true,taken=null,gone=0,track=self.Imaging.tracker(),goal=null,drawn=null,last=0;
-  /* Between looks, the outline glides to where the page was last seen. */
-  const glide=t=>{if(id!==loopId||!stream)return;requestAnimationFrame(glide);const k=1-Math.exp(-(t-last)/90);last=t;
-    if(held)return;if(!goal){drawn=null;outline(null);return}
-    drawn=drawn?drawn.map((p,i)=>[p[0]+(goal[i][0]-p[0])*k,p[1]+(goal[i][1]-p[1])*k]):goal;outline(drawn)};
-  requestAnimationFrame(glide);
+  /* goal and drawn are pinned to the page (see motion in imaging.js), so the outline moves with every video frame,
+     while the slower search for the page only corrects it. */
+  let prev=null,still=0,armed=true,taken=null,gone=0,track,move,goal,drawn,last=0;
+  const start=()=>{track=self.Imaging.tracker();move=self.Imaging.motion();goal=drawn=null};start();
+  const tiny=canvas(1,1),tx=tiny.getContext('2d',{willReadFrequently:true});
+  const look=()=>{const k=110/Math.max(video.videoWidth,video.videoHeight),w=Math.round(video.videoWidth*k),h=Math.round(video.videoHeight*k);if(tiny.width!==w||tiny.height!==h){tiny.width=w;tiny.height=h}
+    tx.drawImage(video,0,0,w,h);return move.see({data:tx.getImageData(0,0,w,h).data,w,h})};
+  const nextFrame=f=>video.requestVideoFrameCallback?video.requestVideoFrameCallback(f):requestAnimationFrame(f);
+  const follow=()=>{if(id!==loopId||!stream)return;nextFrame(follow);if(held||document.hidden||!video.videoWidth)return;
+    const t=performance.now(),k=1-Math.exp(-(t-last)/120);last=t;look();if(!goal){drawn=null;outline(null);return}
+    drawn=drawn?drawn.map((p,i)=>[p[0]+(goal[i][0]-p[0])*k,p[1]+(goal[i][1]-p[1])*k]):goal;outline(seenAt=move.place(drawn))};
+  nextFrame(follow);
   while(id===loopId&&stream){
-    await new Promise(r=>setTimeout(r,90));if(!video.videoWidth||document.hidden||held){prev=goal=null;if(held)track=self.Imaging.tracker();continue}
+    await new Promise(r=>setTimeout(r,90));if(!video.videoWidth||document.hidden||held){prev=null;start();continue}
     const k=300/Math.max(video.videoWidth,video.videoHeight);small.width=Math.round(video.videoWidth*k);small.height=Math.round(video.videoHeight*k);
-    const x=small.getContext('2d',{willReadFrequently:true});x.drawImage(video,0,0,small.width,small.height);
-    const f=await pixels('find',x.getImageData(0,0,small.width,small.height),{quick:true,near:goal}).catch(()=>null);if(id!==loopId)return;if(held)continue;
-    const q=goal=seenAt=track.step(f&&f.quad);
+    const x=small.getContext('2d',{willReadFrequently:true});x.drawImage(video,0,0,small.width,small.height);const at=look();
+    const f=await pixels('find',x.getImageData(0,0,small.width,small.height),{quick:true,near:goal&&move.place(goal)}).catch(()=>null);if(id!==loopId)return;if(held)continue;
+    goal=track.step(f&&move.pin(f.quad,at));const q=goal&&move.place(goal);if(!q)seenAt=null;
     if(!q){still=0;prev=null;if(++gone>2)armed=true;tip('Point at a page');continue}
     gone=0;const far=(a,b)=>Math.max(...a.map((p,i)=>Math.hypot(p[0]-b[i][0],p[1]-b[i][1])));
     if(taken&&far(q,taken)>.1)armed=true;
@@ -336,5 +343,13 @@ $('shx').onclick=()=>$('sheet').close();
 for(const d of document.querySelectorAll('dialog'))d.onclick=e=>{if(e.target===d)d.close()};
 
 show();
-if(!inClaude&&'serviceWorker'in navigator&&document.querySelector('link[rel=manifest]'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+/* An app on the Home Screen is often woken rather than reopened, so it looks for a new version itself, and restarts into it
+   when nothing is going on. */
+if(!inClaude&&'serviceWorker'in navigator&&document.querySelector('link[rel=manifest]')){
+  const had=!!navigator.serviceWorker.controller;let fresh=false;
+  const restart=()=>{if(fresh&&cam.hidden&&$('edit').hidden&&!waiting&&!ocrBusy&&!document.querySelector('dialog[open]')&&document.activeElement!==$('name'))location.reload()};
+  navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>document.addEventListener('visibilitychange',()=>{if(!document.hidden)r.update().catch(()=>{})})).catch(()=>{});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had){fresh=true;restart()}});
+  addEventListener('hashchange',()=>setTimeout(restart,300));
+}
 }
